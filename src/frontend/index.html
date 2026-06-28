@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>X3Sync - Zero Knowledge Cloud Storage</title>
+  <style>
+    /* Clean minimal academic UI */
+    :root {
+      --bg-color: #FFFFFF;
+      --surface-color: #F5F5F5;
+      --border-color: #E0E0E0;
+      --accent: #1A56DB;
+      --text-color: #333333;
+      --text-muted: #666666;
+    }
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background-color: var(--bg-color);
+      color: var(--text-color);
+      margin: 0;
+      padding: 40px;
+      line-height: 1.6;
+      font-size: 14px;
+    }
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+    h1, h2, h3 {
+      font-weight: 600;
+      color: #111111;
+      margin-top: 0;
+    }
+    h1 {
+      font-size: 2rem;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 15px;
+      margin-bottom: 30px;
+    }
+    h2 {
+      font-size: 1.25rem;
+      margin-bottom: 10px;
+    }
+    p {
+      color: var(--text-muted);
+      margin-bottom: 20px;
+    }
+    .panel {
+      background: var(--surface-color);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 24px;
+      margin-bottom: 32px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    }
+    button {
+      background: #FFFFFF;
+      color: var(--text-color);
+      border: 1px solid var(--border-color);
+      padding: 8px 16px;
+      border-radius: 4px;
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      margin-right: 8px;
+    }
+    button:hover {
+      background: #FAFAFA;
+      border-color: #CCCCCC;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #FFFFFF;
+      border: 1px solid var(--accent);
+    }
+    button.primary:hover {
+      background: #1545B3;
+      border-color: #1545B3;
+    }
+    input[type="file"], select {
+      padding: 8px;
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      background: #FFFFFF;
+      font-family: inherit;
+      font-size: 13px;
+    }
+    .form-group {
+      margin-bottom: 16px;
+    }
+    label {
+      display: block;
+      margin-bottom: 4px;
+      font-weight: 500;
+      color: #444;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #FFFFFF;
+      border: 1px solid var(--border-color);
+    }
+    th, td {
+      border-bottom: 1px solid var(--border-color);
+      padding: 12px 16px;
+      text-align: left;
+      font-size: 13px;
+    }
+    th {
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--surface-color);
+    }
+    tr:last-child td {
+      border-bottom: none;
+    }
+    .progress-container {
+      margin-top: 10px;
+      display: none;
+    }
+    .progress-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .progress-bar {
+      width: 100%;
+      height: 4px;
+      background: var(--border-color);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width 0.2s ease;
+    }
+    
+    /* Toast notifications */
+    #toast-container {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .toast {
+      background: var(--surface-color);
+      border: 1px solid var(--border-color);
+      color: var(--text-color);
+      padding: 12px 16px;
+      border-radius: 4px;
+      font-size: 13px;
+      box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.3s, transform 0.3s;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .toast-indicator {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+    .toast-success .toast-indicator { background: #10B981; }
+    .toast-error .toast-indicator { background: #EF4444; }
+    .toast-info .toast-indicator { background: var(--accent); }
+    
+    /* Status dots */
+    .status-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 6px;
+    }
+    .status-active { background: #10B981; }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <header>
+      <h1>X3Sync Proof of Concept</h1>
+    </header>
+
+    <div class="panel">
+      <h2>1. Provider Federation</h2>
+      <p>Aggregate independent cloud storage silos into a unified logical volume.</p>
+      <div style="margin-bottom: 16px;">
+        <button onclick="connectProvider('gdrive')">Connect GDrive</button>
+        <button onclick="connectProvider('dropbox')">Connect Dropbox</button>
+        <button onclick="connectProvider('koofr')">Connect Koofr</button>
+      </div>
+      <div id="quota-stats" style="font-size: 13px; color: var(--text-muted);">
+        <span class="status-dot status-active"></span>Total Aggregate Quota: 0 GB
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>2. Data Ingestion</h2>
+      <p>Files are chunked, compressed (zstd), and encrypted (AES-GCM) client-side before distributed upload.</p>
+      <div class="form-group">
+        <input type="file" id="file-input">
+      </div>
+      
+      <div class="form-group" style="display: flex; align-items: center; gap: 12px;">
+        <label style="margin: 0;">Replication Factor:</label>
+        <select id="rf-select">
+          <option value="1">1</option>
+          <option value="2" selected>2</option>
+          <option value="3">3</option>
+        </select>
+        <button onclick="startUpload()" class="primary" style="margin-left: auto;">Encrypt & Upload</button>
+      </div>
+      
+      <div class="progress-container" id="upload-progress-container">
+        <div class="progress-label">
+          <span id="upload-progress-text">Uploading...</span>
+          <span id="upload-progress-percent">0%</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="upload-progress"></div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>3. Distributed Files</h2>
+      <p>Select a mode to reconstruct data from the federated providers.</p>
+      
+      <div class="progress-container" id="download-progress-container" style="margin-bottom: 16px;">
+        <div class="progress-label">
+          <span id="download-progress-text">Downloading...</span>
+          <span id="download-progress-percent">0%</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="download-progress"></div></div>
+      </div>
+      
+      <table>
+        <thead>
+          <tr>
+            <th>Filename</th>
+            <th>Size</th>
+            <th>Chunks</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="file-list">
+          <!-- Files will be injected here -->
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="toast-container"></div>
+
+  <script src="/crypto.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

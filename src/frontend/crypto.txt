@@ -1,0 +1,123 @@
+// Client-side Web Crypto API wrappers for POC
+
+async function deriveKey(password, salt) {
+  const encoder = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits', 'deriveKey']
+  );
+  
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: salt,
+      iterations: 100000,
+      hash: 'SHA-256'
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function generateDEK() {
+  return crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function encryptDEK(dek, masterKey) {
+  const rawDek = await crypto.subtle.exportKey('raw', dek);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    masterKey,
+    rawDek
+  );
+  
+  const combined = new Uint8Array(iv.length + encrypted.byteLength);
+  combined.set(iv);
+  combined.set(new Uint8Array(encrypted), iv.length);
+  return btoa(String.fromCharCode(...combined));
+}
+
+async function decryptDEK(encryptedDekStr, masterKey) {
+  const combined = new Uint8Array(
+    atob(encryptedDekStr).split('').map(c => c.charCodeAt(0))
+  );
+  const iv = combined.slice(0, 12);
+  const encrypted = combined.slice(12);
+  
+  const rawDek = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    masterKey,
+    encrypted
+  );
+  
+  return crypto.subtle.importKey(
+    'raw',
+    rawDek,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function encryptChunk(chunk, dek) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    dek,
+    chunk
+  );
+  return { encrypted: new Uint8Array(encrypted), iv };
+}
+
+async function decryptChunk(encrypted, iv, dek) {
+  const decrypted = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    dek,
+    encrypted
+  );
+  return new Uint8Array(decrypted);
+}
+
+// Edge Mode key exchange
+async function encryptDEKWithEphemeralKey(dek, workerPublicKeyB64) {
+  const rawDek = await crypto.subtle.exportKey('raw', dek);
+  
+  const workerPubKeyBytes = new Uint8Array(
+    atob(workerPublicKeyB64).split('').map(c => c.charCodeAt(0))
+  );
+  
+  const workerPubKey = await crypto.subtle.importKey(
+    'raw',
+    workerPubKeyBytes,
+    { name: 'X25519' },
+    true,
+    []
+  );
+
+  // In a real implementation we would generate an ephemeral client keypair,
+  // derive a shared secret using ECDH, and use that as a KEK to encrypt the DEK.
+  // We would then send both the encrypted DEK and the client's ephemeral public key.
+  
+  console.log("Mocking Ephemeral Key Exchange encryption for POC");
+  return btoa(String.fromCharCode(...new Uint8Array(rawDek))); // MOCK
+}
+
+window.X3Crypto = {
+  deriveKey,
+  generateDEK,
+  encryptDEK,
+  decryptDEK,
+  encryptChunk,
+  decryptChunk,
+  encryptDEKWithEphemeralKey
+};

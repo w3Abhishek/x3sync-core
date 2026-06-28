@@ -1,0 +1,11 @@
+node_modules/
+.wrangler/
+.dev.vars
+x3sync-benchmarks/
+setup_benchmarks.js
+build_poc.js
+build_poc2.js
+test-*.js
+migrate.js
+filen_openapi_generated.yaml
+instructions.md

@@ -1,0 +1,290 @@
+function showToast(message, type = 'info') {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  toast.innerHTML = `<div class="toast-indicator"></div><span>${message}</span>`;
+  container.appendChild(toast);
+  setTimeout(() => toast.classList.add('show'), 10);
+  setTimeout(() => {
+    toast.classList.remove('show');
+    setTimeout(() => toast.remove(), 300);
+  }, 3000);
+}
+
+async function connectProvider(provider) {
+  // Pass the mock token in the query string so the backend can link the OAuth flow to the correct user
+  window.location.href = `/auth/${provider}?token=${dummyJwt}`;
+}
+
+async function startUpload() {
+  const fileInput = document.getElementById('file-input');
+  if (fileInput.files.length === 0) {
+    showToast("Please select a file first.", "error");
+    return;
+  }
+  
+  const file = fileInput.files[0];
+  const rf = parseInt(document.getElementById('rf-select').value, 10);
+  
+  const progressContainer = document.getElementById('upload-progress-container');
+  const progressBar = document.getElementById('upload-progress');
+  const progressText = document.getElementById('upload-progress-text');
+  const progressPercent = document.getElementById('upload-progress-percent');
+  
+  progressContainer.style.display = 'block';
+  progressBar.style.width = '0%';
+  progressPercent.innerText = '0%';
+  progressText.innerText = 'Uploading ' + file.name + '...';
+  
+  console.log(`[${new Date().toISOString()}] Started processing ${file.name}`);
+  
+  try {
+    console.log(`[${new Date().toISOString()}] Deriving keys and initiating...`);
+    const masterKeySalt = new Uint8Array(16); // MOCK salt for POC
+    const masterKey = await window.X3Crypto.deriveKey('dummy-password', masterKeySalt);
+    const dek = await window.X3Crypto.generateDEK();
+    const dekEncrypted = await window.X3Crypto.encryptDEK(dek, masterKey);
+    
+    const chunkSize = 5 * 1024 * 1024; // 5MB chunks
+    const chunkCount = Math.ceil(file.size / chunkSize);
+    
+    const initRes = await fetch('/api/files/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${dummyJwt}`
+      },
+      body: JSON.stringify({
+        originalName: file.name,
+        obfuscatedName: 'obf_' + btoa(file.name).replace(/=/g, ''),
+        originalSize: file.size,
+        chunkCount: chunkCount,
+        chunkSizeBytes: chunkSize,
+        replicationFactor: rf,
+        encryptionIv: 'mock-iv',
+        dekEncrypted: dekEncrypted
+      })
+    });
+    
+    if (!initRes.ok) throw new Error("Initiate failed");
+    const { fileId } = await initRes.json();
+    
+    let completedChunks = 0;
+    const chunkPromises = [];
+    for (let i = 0; i < chunkCount; i++) {
+      chunkPromises.push((async () => {
+        console.log(`[${new Date().toISOString()}] Processing chunk ${i+1}/${chunkCount}...`);
+        const start = i * chunkSize;
+        const end = Math.min(start + chunkSize, file.size);
+        const chunkBlob = file.slice(start, end);
+        const chunkBuffer = await chunkBlob.arrayBuffer();
+        
+        const { encrypted, iv } = await window.X3Crypto.encryptChunk(chunkBuffer, dek);
+        const ivB64 = btoa(String.fromCharCode(...iv));
+        
+        const uploadRes = await fetch(`/api/files/${fileId}/chunks/${i}`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${dummyJwt}`,
+            'Content-Type': 'application/octet-stream',
+            'X-X3Sync-IV': ivB64,
+            'X-X3Sync-RF': rf.toString()
+          },
+          body: encrypted
+        });
+        
+        if (!uploadRes.ok) throw new Error(`Chunk ${i} upload failed`);
+        
+        completedChunks++;
+        const progress = (completedChunks / chunkCount) * 100;
+        progressBar.style.width = `${progress}%`;
+        progressPercent.innerText = Math.round(progress) + '%';
+      })());
+    }
+    
+    await Promise.all(chunkPromises);
+    
+    console.log(`[${new Date().toISOString()}] Finalizing...`);
+    await fetch(`/api/files/${fileId}/complete`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${dummyJwt}` }
+    });
+    
+    console.log(`[${new Date().toISOString()}] Upload complete`);
+    showToast("Upload complete!", "success");
+    setTimeout(() => { progressContainer.style.display = 'none'; }, 1000);
+    
+    // Refresh the table from the DB to get real file IDs
+    await fetchQuotaAndFiles();
+    
+  } catch (e) {
+    console.error(e);
+    showToast("Upload failed. See console.", "error");
+    document.getElementById('upload-progress-container').style.display = 'none';
+  }
+}
+
+async function downloadFile(id, mode) {
+  console.log(`[${new Date().toISOString()}] Starting ${mode} download for ${id}...`);
+  
+  const progressContainer = document.getElementById('download-progress-container');
+  const progressBar = document.getElementById('download-progress');
+  const progressText = document.getElementById('download-progress-text');
+  const progressPercent = document.getElementById('download-progress-percent');
+  
+  progressContainer.style.display = 'block';
+  progressBar.style.width = '0%';
+  progressPercent.innerText = '0%';
+  progressText.innerText = `Preparing ${mode} download...`;
+
+  try {
+    // 1. Get file metadata
+    const metaRes = await fetch(`/api/files/${id}`, {
+      headers: { 'Authorization': `Bearer ${dummyJwt}` }
+    });
+    if (!metaRes.ok) throw new Error("Failed to get file metadata");
+    const { data: file } = await metaRes.json();
+    progressText.innerText = `Downloading ${file.original_name}...`;
+    
+    if (mode === 'edge') {
+      // 1. Initial request to trigger key exchange
+      const initEdgeRes = await fetch(`/api/files/${id}/download?mode=edge`, {
+        headers: { 'Authorization': `Bearer ${dummyJwt}` }
+      });
+      if (!initEdgeRes.ok) throw new Error("Edge init failed");
+      
+      const edgeKeyData = await initEdgeRes.json();
+      const workerPubKeyB64 = initEdgeRes.headers.get('X-X3Sync-Ephemeral-Key');
+      
+      // 2. Decrypt DEK locally
+      const masterKeySalt = new Uint8Array(16);
+      const masterKey = await window.X3Crypto.deriveKey('dummy-password', masterKeySalt);
+      const dek = await window.X3Crypto.decryptDEK(file.dek_encrypted, masterKey);
+      
+      // 3. Encrypt DEK for worker
+      const encryptedDekForWorker = await window.X3Crypto.encryptDEKWithEphemeralKey(dek, workerPubKeyB64);
+      
+      // 4. Actual download
+      const edgeRes = await fetch(`/api/files/${id}/download?mode=edge`, {
+        headers: { 
+          'Authorization': `Bearer ${dummyJwt}`,
+          'X-X3Sync-Encrypted-DEK': encryptedDekForWorker
+        }
+      });
+      
+      if (!edgeRes.ok) throw new Error("Edge download failed");
+      
+      progressBar.style.width = '50%';
+      progressPercent.innerText = '50%';
+      
+      const blob = await edgeRes.blob();
+      progressBar.style.width = '100%';
+      progressPercent.innerText = '100%';
+      
+      triggerDownload(blob, file.original_name);
+      showToast("Edge download complete!", "success");
+      setTimeout(() => { progressContainer.style.display = 'none'; }, 1000);
+      return;
+    }
+    
+    // 2. Decrypt DEK
+    const masterKeySalt = new Uint8Array(16);
+    const masterKey = await window.X3Crypto.deriveKey('dummy-password', masterKeySalt);
+    const dek = await window.X3Crypto.decryptDEK(file.dek_encrypted, masterKey);
+    
+    // 3. Download and Decrypt Chunks
+    let completedChunks = 0;
+    const chunkPromises = [];
+    for (let i = 0; i < file.chunk_count; i++) {
+      chunkPromises.push((async () => {
+        console.log(`Downloading chunk ${i}...`);
+        const chunkRes = await fetch(`/api/files/${id}/chunks/${i}/download`, {
+          headers: { 'Authorization': `Bearer ${dummyJwt}` }
+        });
+        if (!chunkRes.ok) throw new Error(`Chunk ${i} download failed`);
+        
+        const ivB64 = chunkRes.headers.get('X-X3Sync-IV');
+        const iv = new Uint8Array(atob(ivB64).split('').map(c => c.charCodeAt(0)));
+        
+        const encryptedBuffer = await chunkRes.arrayBuffer();
+        const decryptedBuffer = await window.X3Crypto.decryptChunk(encryptedBuffer, iv, dek);
+        
+        completedChunks++;
+        const progress = (completedChunks / file.chunk_count) * 100;
+        progressBar.style.width = `${progress}%`;
+        progressPercent.innerText = Math.round(progress) + '%';
+        
+        return decryptedBuffer;
+      })());
+    }
+    
+    const decryptedChunks = await Promise.all(chunkPromises);
+    
+    // 4. Combine and trigger download
+    const blob = new Blob(decryptedChunks);
+    triggerDownload(blob, file.original_name);
+    
+    showToast("Sovereign download complete!", "success");
+    setTimeout(() => { progressContainer.style.display = 'none'; }, 1000);
+  } catch (err) {
+    console.error(err);
+    showToast("Download failed. See console.", "error");
+    document.getElementById('download-progress-container').style.display = 'none';
+  }
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// POC: Mock JWT to bypass withAuth middleware since Clerk UI is not implemented
+const dummyJwt = "mock." + btoa(JSON.stringify({ sub: "dummy-user-id", exp: Math.floor(Date.now() / 1000) + 3600 })) + ".mock";
+
+async function fetchQuotaAndFiles() {
+  try {
+    const res = await fetch('/api/quota', {
+      headers: { 'Authorization': `Bearer ${dummyJwt}` }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const quotaGB = (data.data.total / (1024 * 1024 * 1024)).toFixed(2);
+      document.getElementById('quota-stats').innerText = `Total Aggregate Quota: ${quotaGB} GB`;
+    }
+
+    // Fetch files
+    const filesRes = await fetch('/api/files', {
+      headers: { 'Authorization': `Bearer ${dummyJwt}` }
+    });
+    if (filesRes.ok) {
+      const filesData = await filesRes.json();
+      const list = document.getElementById('file-list');
+      list.innerHTML = ''; // clear
+      for (const file of filesData.data) {
+        const formattedSize = (file.original_size / 1024 / 1024).toFixed(2) + ' MB';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${file.original_name}</td>
+          <td>${formattedSize}</td>
+          <td>${file.chunk_count}</td>
+          <td>
+            <button onclick="downloadFile('${file.id}', 'sovereign')">Sovereign DL</button>
+            <button onclick="downloadFile('${file.id}', 'edge')">Edge DL</button>
+          </td>
+        `;
+        list.appendChild(tr);
+      }
+    }
+  } catch (err) {
+    console.error('Failed to fetch data', err);
+  }
+}
+
+window.addEventListener('DOMContentLoaded', fetchQuotaAndFiles);

@@ -1,0 +1,21 @@
+name = "x3sync"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+
+[[queues.consumers]]
+queue = "x3sync-replication"
+max_batch_size = 10
+max_batch_timeout = 30
+
+[[queues.producers]]
+queue = "x3sync-replication"
+binding = "REPLICATION_QUEUE"
+
+[vars]
+# Add non-sensitive variables here. Secrets should be placed in .dev.vars or added via `wrangler secret put`
+
+[[rules]]
+type = "Text"
+globs = ["**/*.html", "**/*.txt"]
+fallbacks = []
+fallthrough = true
